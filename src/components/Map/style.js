@@ -12,6 +12,8 @@ export const Block = styled.section`
     .map {
         position: absolute;
         width: 91.2rem;
+        max-width: none;
+        max-height: none;
         left: -19.151rem;
         bottom: 0;
         @media (min-width: 576px) {

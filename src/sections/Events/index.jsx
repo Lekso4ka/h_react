@@ -1,176 +1,154 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
+import gsap from "gsap";
 import { Line } from "../../ui/Line";
 import { SquareItem } from "../../ui/SquareItem";
+import { Cursor, useCursor } from "../../ui/Cursor";
 import { Events } from "./Events";
 import { Venues } from "./Venues";
 import { Block, Buttons, Container, Content, Section, Tooltip, Top } from "./style";
 import { Breadcrumbs } from "../../ui/Breadcrumbs";
-import { useT } from "../../Ctx";
+import { useCtx, useT } from "../../Ctx";
 import { getMain } from "../../data";
 import { lines } from "../../utils/lines";
 
-const desktopScrollQuery = "(min-width: 576px) and (hover: hover) and (pointer: fine)";
+const DRAG_LOCK_PX = 8;
+const MOMENTUM_FACTOR = 0.45;
+const MOMENTUM_DURATION = 0.85;
 
-// Precise trackpads report wheelDeltaY === -deltaY * 3. A mouse notch does not.
-function isMouseWheel(event) {
-    if (event.deltaMode === 1 || event.deltaMode === 2) return true;
-    const dy = event.deltaY;
-    const dx = event.deltaX;
-    if (!dy || !Number.isInteger(dy)) return false;
-    if (Math.abs(dx) > 0.5) return false;
-    const wheelDeltaY = event.wheelDeltaY;
-    if (typeof wheelDeltaY === "number" && wheelDeltaY !== 0) {
-        return wheelDeltaY !== dy * -3;
-    }
-    const abs = Math.abs(dy);
-    return abs === 100 || abs === 120 || (abs > 120 && abs % 120 === 0);
-}
+function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd }) {
+    const startRef = useRef(onDragStart);
+    const endRef = useRef(onDragEnd);
+    startRef.current = onDragStart;
+    endRef.current = onDragEnd;
 
-function usePinnedRowScroll(rowRef, resetKey) {
     useLayoutEffect(() => {
         const row = rowRef.current;
         if (!row) return undefined;
-
-        const desktopQuery = window.matchMedia(desktopScrollQuery);
-        let engaged = false;
-        let locking = false;
-        let lastY = window.scrollY;
-        let mouseWheelAt = 0;
-
-        const isDesktop = () => desktopQuery.matches;
-        const limit = () => Math.max(0, row.scrollWidth - row.clientWidth);
-        const bottomGap = () => row.getBoundingClientRect().bottom - window.innerHeight;
-
         row.scrollLeft = 0;
+        if (!enabled) return undefined;
 
-        const movePage = (dy) => {
-            if (Math.abs(dy) < 0.5) return;
-            locking = true;
-            window.scrollTo(0, window.scrollY + dy);
-            locking = false;
-            lastY = window.scrollY;
+        const drag = {
+            active: false,
+            pointerId: null,
+            startX: 0,
+            startY: 0,
+            startScroll: 0,
+            axis: null,
+            lastX: 0,
+            lastTime: 0,
+            velocity: 0,
+            deltaX: 0,
+        };
+        let suppressClick = false;
+
+        const limit = () => Math.max(0, row.scrollWidth - row.clientWidth);
+        const clamp = (value) => Math.min(limit(), Math.max(0, value));
+        const apply = (value, animate) => {
+            const next = clamp(value);
+            if (!animate) {
+                gsap.killTweensOf(row);
+                row.scrollLeft = next;
+                return;
+            }
+            gsap.to(row, {
+                scrollLeft: next,
+                duration: MOMENTUM_DURATION,
+                ease: "power3.out",
+                overwrite: true,
+            });
         };
 
-        const consume = (delta) => {
-            const max = limit();
-            const room = delta > 0 ? max - row.scrollLeft : row.scrollLeft;
-            const used = Math.sign(delta) * Math.min(Math.abs(delta), Math.max(0, room));
-            row.scrollLeft += used;
-            const leftover = delta - used;
-            const done = delta > 0 ? row.scrollLeft >= max - 1 : row.scrollLeft <= 1;
-            engaged = !done;
-            if (Math.abs(leftover) > 0.5) movePage(leftover);
+        const onPointerDown = (event) => {
+            if (event.pointerType !== "mouse" || event.button !== 0) return;
+            gsap.killTweensOf(row);
+            const now = performance.now();
+            drag.active = true;
+            drag.pointerId = event.pointerId;
+            drag.startX = event.clientX;
+            drag.startY = event.clientY;
+            drag.startScroll = row.scrollLeft;
+            drag.axis = null;
+            drag.lastX = event.clientX;
+            drag.lastTime = now;
+            drag.velocity = 0;
+            drag.deltaX = 0;
+            try { row.setPointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+            startRef.current?.();
         };
 
-        const onWheel = (event) => {
-            if (!isDesktop() || event.ctrlKey) return;
-            if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-            if (!isMouseWheel(event)) {
-                engaged = false;
-                mouseWheelAt = 0;
-                return;
-            }
-            mouseWheelAt = performance.now();
-            const max = limit();
-            if (max < 1) return;
+        const onPointerMove = (event) => {
+            if (!drag.active || drag.pointerId !== event.pointerId) return;
+            const deltaX = event.clientX - drag.startX;
+            const deltaY = event.clientY - drag.startY;
 
-            let delta = event.deltaY;
-            if (event.deltaMode === 1) delta *= 16;
-            else if (event.deltaMode === 2) delta *= window.innerHeight;
-            if (!delta) return;
-
-            const rect = row.getBoundingClientRect();
-            if (rect.top >= window.innerHeight || rect.bottom <= 0) {
-                engaged = false;
-                return;
+            if (drag.axis === null) {
+                if (Math.abs(deltaX) < DRAG_LOCK_PX && Math.abs(deltaY) < DRAG_LOCK_PX) return;
+                drag.axis = Math.abs(deltaX) > Math.abs(deltaY) ? "x" : "y";
+                if (drag.axis === "y") {
+                    try { row.releasePointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+                    drag.active = false;
+                    endRef.current?.();
+                    return;
+                }
             }
 
-            const gap = bottomGap();
-            const atStart = row.scrollLeft <= 1;
-            const atEnd = row.scrollLeft >= max - 1;
-
-            if (delta > 0 && !atEnd && gap > 0 && gap <= delta + 1) {
-                event.preventDefault();
-                movePage(gap);
-                consume(delta - gap);
-                return;
-            }
-
-            if (delta < 0 && !atStart && gap < 0 && gap - delta >= -1) {
-                event.preventDefault();
-                movePage(gap);
-                consume(delta - gap);
-                return;
-            }
-
-            if (gap > 2 || gap < -2) engaged = false;
-
-            const pinned = engaged || (gap <= 1 && gap >= -1);
-            if (!pinned) return;
-            if ((delta > 0 && atEnd) || (delta < 0 && atStart)) {
-                engaged = false;
-                return;
-            }
-            if ((delta > 0 && gap > 1) || (delta < 0 && gap < -1)) return;
-
+            if (drag.axis !== "x") return;
             event.preventDefault();
-            if (Math.abs(gap) > 0.5) movePage(gap);
-            consume(delta);
+
+            const now = performance.now();
+            const dt = now - drag.lastTime;
+            if (dt > 0) drag.velocity = (event.clientX - drag.lastX) / dt;
+            drag.lastX = event.clientX;
+            drag.lastTime = now;
+            drag.deltaX = deltaX;
+            apply(drag.startScroll - deltaX);
         };
 
-        const onScroll = () => {
-            if (locking) {
-                lastY = window.scrollY;
-                return;
+        const finishDrag = (event) => {
+            if (!drag.active || drag.pointerId !== event.pointerId) return;
+            try { row.releasePointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+            drag.active = false;
+            endRef.current?.();
+            if (drag.axis === "x") {
+                if (Math.abs(drag.deltaX) > DRAG_LOCK_PX) suppressClick = true;
+                apply(row.scrollLeft - drag.velocity * 1000 * MOMENTUM_FACTOR, true);
             }
-
-            const y = window.scrollY;
-            const dy = y - lastY;
-            lastY = y;
-            if (!isDesktop() || !dy || performance.now() - mouseWheelAt > 120) return;
-
-            const max = limit();
-            if (max < 1) {
-                engaged = false;
-                return;
-            }
-
-            const gap = bottomGap();
-            const before = gap + dy;
-            const atStart = row.scrollLeft <= 1;
-            const atEnd = row.scrollLeft >= max - 1;
-            const view = window.innerHeight;
-            const crossedDown = dy > 0 && !atEnd && before >= -1 && before <= view && gap <= 0;
-            const crossedUp = dy < 0 && !atStart && before <= 1 && before >= -view && gap >= 0;
-            if (!crossedDown && !crossedUp) return;
-
-            const overshoot = crossedDown ? -gap : gap;
-            const room = crossedDown ? max - row.scrollLeft : row.scrollLeft;
-            const used = Math.min(Math.max(0, overshoot), Math.max(0, room));
-            row.scrollLeft += crossedDown ? used : -used;
-            const leftover = overshoot - used;
-            engaged = crossedDown ? row.scrollLeft < max - 1 : row.scrollLeft > 1;
-
-            locking = true;
-            window.scrollTo(0, y + gap + (crossedDown ? leftover : -leftover));
-            locking = false;
-            lastY = window.scrollY;
+            drag.axis = null;
+            drag.deltaX = 0;
+            drag.velocity = 0;
         };
 
-        window.addEventListener("wheel", onWheel, { passive: false, capture: true });
-        window.addEventListener("scroll", onScroll, { passive: true });
-        const disarm = () => {
-            engaged = false;
+        const onPointerCancel = (event) => {
+            if (!drag.active || drag.pointerId !== event.pointerId) return;
+            try { row.releasePointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+            drag.active = false;
+            endRef.current?.();
+            drag.axis = null;
         };
-        desktopQuery.addEventListener("change", disarm);
+
+        const onClick = (event) => {
+            if (!suppressClick) return;
+            suppressClick = false;
+            event.preventDefault();
+            event.stopPropagation();
+        };
+
+        row.addEventListener("pointerdown", onPointerDown);
+        row.addEventListener("pointermove", onPointerMove);
+        row.addEventListener("pointerup", finishDrag);
+        row.addEventListener("pointercancel", onPointerCancel);
+        row.addEventListener("click", onClick, true);
 
         return () => {
-            window.removeEventListener("wheel", onWheel, { capture: true });
-            window.removeEventListener("scroll", onScroll);
-            desktopQuery.removeEventListener("change", disarm);
+            gsap.killTweensOf(row);
+            row.removeEventListener("pointerdown", onPointerDown);
+            row.removeEventListener("pointermove", onPointerMove);
+            row.removeEventListener("pointerup", finishDrag);
+            row.removeEventListener("pointercancel", onPointerCancel);
+            row.removeEventListener("click", onClick, true);
         };
-    }, [rowRef, resetKey]);
+    }, [rowRef, enabled, resetKey]);
 }
 
 const venues = [
@@ -187,12 +165,22 @@ const venues = [
 
 export const EventsContent = ({ page }) => {
     const t = useT();
+    const { mob } = useCtx();
     const [type, setType] = useState("venues");
+    const [dragging, setDragging] = useState(false);
     const rowRef = useRef(null);
     const { event } = useParams()
     const block = getMain()?.events || {};
     const events = block.items || [];
-    usePinnedRowScroll(rowRef, type);
+    const customCursor = !mob;
+    const { visible, position } = useCursor({ zoneRef: rowRef, dragging });
+    useMouseDragScroll(rowRef, {
+        enabled: customCursor,
+        resetKey: type,
+        onDragStart: () => setDragging(true),
+        onDragEnd: () => setDragging(false),
+    });
+    const hideNativeCursor = customCursor && (visible || dragging);
     
     useEffect(() => {
         if (event) {
@@ -233,10 +221,20 @@ export const EventsContent = ({ page }) => {
                     >{ lines(t("events")) }</SquareItem>
                 </Buttons>
                 <Content cnt={ type === "venues" ? venues.length : events.length }>
-                    <div className="wrapper" ref={ rowRef }>{ type === "venues"
+                    <div
+                        className={ `wrapper${ customCursor ? " can-drag" : "" }${ hideNativeCursor ? " hide-cursor" : "" }` }
+                        ref={ rowRef }
+                    >{ type === "venues"
                         ? <Venues data={ venues }/>
                         : <Events data={ events }/>
                     }</div>
+                    { customCursor && <Cursor
+                        visible={ visible }
+                        active={ dragging }
+                        x={ position.x }
+                        y={ position.y }
+                        label={ t("drag") }
+                    /> }
                 </Content>
             </Section>
         </Block>

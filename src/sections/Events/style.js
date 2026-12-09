@@ -160,6 +160,20 @@ export const Content = styled.div`
             grid-template-columns: repeat(${ ({ cnt }) => cnt }, 108.3rem);
             gap: 2.3rem;
             height: 57.1rem;
+
+            &.can-drag {
+                scrollbar-width: none;
+                user-select: none;
+            }
+
+            &.can-drag::-webkit-scrollbar {
+                display: none;
+            }
+
+            &.can-drag.hide-cursor,
+            &.can-drag.hide-cursor * {
+                cursor: none !important;
+            }
         }
 
         ::-webkit-scrollbar-track {
