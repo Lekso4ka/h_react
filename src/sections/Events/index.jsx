@@ -15,6 +15,11 @@ import { lines } from "../../utils/lines";
 const DRAG_LOCK_PX = 8;
 const MOMENTUM_FACTOR = 0.45;
 const MOMENTUM_DURATION = 0.85;
+const INTERACTIVE_SELECTOR = "a, button, input, textarea, select, label, [role='link'], [role='button']";
+
+function isInteractiveTarget(target) {
+    return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR));
+}
 
 function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd }) {
     const startRef = useRef(onDragStart);
@@ -61,6 +66,10 @@ function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd 
 
         const onPointerDown = (event) => {
             if (event.pointerType !== "mouse" || event.button !== 0) return;
+            if (isInteractiveTarget(event.target)) {
+                suppressClick = false;
+                return;
+            }
             gsap.killTweensOf(row);
             const now = performance.now();
             drag.active = true;
@@ -73,7 +82,9 @@ function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd 
             drag.lastTime = now;
             drag.velocity = 0;
             drag.deltaX = 0;
-            try { row.setPointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+            window.addEventListener("pointermove", onPointerMove);
+            window.addEventListener("pointerup", finishDrag);
+            window.addEventListener("pointercancel", onPointerCancel);
             startRef.current?.();
         };
 
@@ -88,9 +99,11 @@ function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd 
                 if (drag.axis === "y") {
                     try { row.releasePointerCapture(event.pointerId); } catch { /* pointer already gone */ }
                     drag.active = false;
+                    releaseTracking();
                     endRef.current?.();
                     return;
                 }
+                try { row.setPointerCapture(event.pointerId); } catch { /* pointer already gone */ }
             }
 
             if (drag.axis !== "x") return;
@@ -109,6 +122,7 @@ function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd 
             if (!drag.active || drag.pointerId !== event.pointerId) return;
             try { row.releasePointerCapture(event.pointerId); } catch { /* pointer already gone */ }
             drag.active = false;
+            releaseTracking();
             endRef.current?.();
             if (drag.axis === "x") {
                 if (Math.abs(drag.deltaX) > DRAG_LOCK_PX) suppressClick = true;
@@ -123,8 +137,15 @@ function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd 
             if (!drag.active || drag.pointerId !== event.pointerId) return;
             try { row.releasePointerCapture(event.pointerId); } catch { /* pointer already gone */ }
             drag.active = false;
+            releaseTracking();
             endRef.current?.();
             drag.axis = null;
+        };
+
+        const releaseTracking = () => {
+            window.removeEventListener("pointermove", onPointerMove);
+            window.removeEventListener("pointerup", finishDrag);
+            window.removeEventListener("pointercancel", onPointerCancel);
         };
 
         const onClick = (event) => {
@@ -135,17 +156,12 @@ function useMouseDragScroll(rowRef, { enabled, resetKey, onDragStart, onDragEnd 
         };
 
         row.addEventListener("pointerdown", onPointerDown);
-        row.addEventListener("pointermove", onPointerMove);
-        row.addEventListener("pointerup", finishDrag);
-        row.addEventListener("pointercancel", onPointerCancel);
         row.addEventListener("click", onClick, true);
 
         return () => {
             gsap.killTweensOf(row);
+            releaseTracking();
             row.removeEventListener("pointerdown", onPointerDown);
-            row.removeEventListener("pointermove", onPointerMove);
-            row.removeEventListener("pointerup", finishDrag);
-            row.removeEventListener("pointercancel", onPointerCancel);
             row.removeEventListener("click", onClick, true);
         };
     }, [rowRef, enabled, resetKey]);
@@ -173,7 +189,11 @@ export const EventsContent = ({ page }) => {
     const block = getMain()?.events || {};
     const events = block.items || [];
     const customCursor = !mob;
-    const { visible, position } = useCursor({ zoneRef: rowRef, dragging });
+    const { visible, position } = useCursor({
+        zoneRef: rowRef,
+        dragging,
+        ignoreSelector: INTERACTIVE_SELECTOR,
+    });
     useMouseDragScroll(rowRef, {
         enabled: customCursor,
         resetKey: type,

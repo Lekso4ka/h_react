@@ -4,11 +4,14 @@ function isMousePointer(event) {
 	return !event.pointerType || event.pointerType === "mouse";
 }
 
-export function useCursor({ zoneRef, dragging = false }) {
+export function useCursor({ zoneRef, dragging = false, ignoreSelector = "" }) {
 	const [visible, setVisible] = useState(false);
 	const [position, setPosition] = useState({ x: 0, y: 0 });
 	const insideRef = useRef(false);
+	const blockedRef = useRef(false);
 	const draggingRef = useRef(false);
+	const ignoreRef = useRef(ignoreSelector);
+	ignoreRef.current = ignoreSelector;
 
 	useEffect(() => {
 		draggingRef.current = dragging;
@@ -16,17 +19,23 @@ export function useCursor({ zoneRef, dragging = false }) {
 			setVisible(true);
 			return;
 		}
-		if (!insideRef.current) {
-			setVisible(false);
-		}
+		setVisible(insideRef.current && !blockedRef.current);
 	}, [dragging]);
 
 	useEffect(() => {
 		const zone = zoneRef.current;
 		if (!zone) return;
 
-		const syncVisible = () => {
-			setVisible(insideRef.current || draggingRef.current);
+		const isBlocked = (event) => {
+			const selector = ignoreRef.current;
+			if (!selector) return false;
+			const target = event.target;
+			return target instanceof Element && Boolean(target.closest(selector));
+		};
+
+		const syncVisible = (blocked = blockedRef.current) => {
+			blockedRef.current = blocked;
+			setVisible(draggingRef.current || (insideRef.current && !blocked));
 		};
 
 		const updatePosition = (event) => {
@@ -37,14 +46,15 @@ export function useCursor({ zoneRef, dragging = false }) {
 			if (!isMousePointer(event)) return;
 			insideRef.current = true;
 			updatePosition(event);
-			syncVisible();
+			syncVisible(isBlocked(event));
 		};
 
 		const onPointerLeave = (event) => {
 			if (!isMousePointer(event)) return;
 			insideRef.current = false;
+			blockedRef.current = false;
 			if (!draggingRef.current) {
-				syncVisible();
+				syncVisible(false);
 			}
 		};
 
@@ -52,14 +62,15 @@ export function useCursor({ zoneRef, dragging = false }) {
 			if (!isMousePointer(event)) return;
 			if (!insideRef.current && !draggingRef.current) return;
 			updatePosition(event);
+			const blocked = isBlocked(event);
+			if (blocked !== blockedRef.current) syncVisible(blocked);
 		};
 
 		const onWindowPointerUp = () => {
 			if (!draggingRef.current) return;
 			requestAnimationFrame(() => {
-				if (!insideRef.current) {
-					setVisible(false);
-				}
+				if (draggingRef.current) return;
+				setVisible(insideRef.current && !blockedRef.current);
 			});
 		};
 

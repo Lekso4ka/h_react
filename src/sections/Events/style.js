@@ -174,6 +174,11 @@ export const Content = styled.div`
             &.can-drag.hide-cursor * {
                 cursor: none !important;
             }
+
+            &.can-drag.hide-cursor :is(a, button, input, textarea, select, label, [role="link"], [role="button"]),
+            &.can-drag.hide-cursor :is(a, button, input, textarea, select, label, [role="link"], [role="button"]) * {
+                cursor: pointer !important;
+            }
         }
 
         ::-webkit-scrollbar-track {
